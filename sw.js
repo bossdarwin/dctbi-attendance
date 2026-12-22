@@ -1,6 +1,6 @@
 // Keeps a copy of the app on the device so it opens with no signal.
 // When you change any app file, raise the version number below.
-const VERSION = "dctbi-attendance-v22";
+const VERSION = "dctbi-attendance-v23";
 const FILES = ["./", "./index.html", "./kiosk.html", "./boss.html", "./style.css", "./common.js",
   "./config.js", "./jsqr.js", "./qrcode.js", "./manifest.json", "./icon-192.png", "./icon-512.png"];
 

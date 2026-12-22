@@ -29,6 +29,25 @@
     <div id="setupMsg" class="msg" role="status"></div>
   </section>
 
+  <section id="consent" class="card hidden">
+    <h2>Your consent</h2>
+    <div class="hello">Please read this once. It is required by the Data Privacy Act (RA 10173).</div>
+    <div class="consent">
+      <p><b>What this app records, only when you tap Time in or Time out:</b> one selfie in the pose the app asks for, your phone's GPS location, the date and time, the QR code you scanned, and an ID of this phone (not your number). It does <b>not</b> track you during the day, and it does not read your contacts, messages, photos or other apps.</p>
+      <p><b>Why:</b> to compute your attendance (hours, late, undertime) for payroll, and to check records the app flags. A flagged record counts for pay only after the Boss or the payroll officer accepts it. Your selfie may be compared with the photos DCTBI already has of you, only to check that it is you.</p>
+      <p><b>Who sees it:</b> Darwin C. Tiburcio (President), Carlota Tiburcio (payroll officer), and the company's AI assistant that prepares payroll. Google stores it in DCTBI's company account. Other staff cannot see it.</p>
+      <p><b>How long:</b> selfies and exact locations for 1 year after the pay period, then deleted. Time records (DTR) for at least 3 years, as the Labor Code requires.</p>
+      <p><b>Your rights:</b> you can ask to see or correct your records, and you can withdraw this consent in writing at any time. If you say no or withdraw, you will time in another way that DCTBI provides, and it will not be held against you. You can also complain to the National Privacy Commission (privacy.gov.ph).</p>
+      <p><b>Your duties:</b> keep your PIN private, do not time in for anyone else or let anyone time in for you, and do not send photos of the QR code to others.</p>
+    </div>
+    <label class="tick"><input type="checkbox" id="agree"> I have read this. I freely consent to DCTBI collecting and using my selfie, location and attendance data as described above.</label>
+    <div style="height:12px"></div>
+    <button class="primary" id="consentYes" disabled>I consent, continue</button>
+    <div style="height:10px"></div>
+    <button class="ghost" id="consentNo">I do not consent</button>
+    <div id="consentMsg" class="msg" role="status"></div>
+  </section>
+
   <main id="main" class="hidden">
     <div class="card">
       <div class="hello">Hi, <b id="meName"></b></div>
@@ -63,7 +82,10 @@ function showNet() {
   $("net").textContent = on ? "Online" : "No signal: saving on phone";
   $("net").className = "net " + (on ? "on" : "off");
 }
-function show(main) { $("setup").classList.toggle("hidden", main); $("main").classList.toggle("hidden", !main); }
+const CONSENT_VERSION = "2026-12-22"; // must match CONSENT_VERSION in Code.gs
+let pendingMe = null; // name and PIN checked, waiting for the consent answer
+function show(main) { $("consent").classList.add("hidden"); $("setup").classList.toggle("hidden", main); $("main").classList.toggle("hidden", !main); }
+function showConsent() { $("setup").classList.add("hidden"); $("main").classList.add("hidden"); $("consent").classList.remove("hidden"); $("agree").checked = false; $("consentYes").disabled = true; msg($("consentMsg"), ""); window.scrollTo(0, 0); }
 
 async function boot() {
   $("company").textContent = CFG.COMPANY || "";
@@ -71,6 +93,7 @@ async function boot() {
   off = (await db.get("offset")) || 0; showNet(); tick();
   if (!(await db.get("deviceId"))) await db.set("deviceId", uid());
   me = await db.get("me");
+  if (me && me.consent !== CONSENT_VERSION) { pendingMe = me; me = null; showConsent(); return; }
   show(!!me);
   if (me) { $("meName").textContent = me.name; await render(); await checkClock(); refresh(); }
 }
@@ -97,12 +120,34 @@ $("saveSetup").onclick = async () => {
     const r = await post({ action: "check", name, pin, deviceId, device: navigator.userAgent.slice(0, 160) });
     if (!r.ok) return msg(m, r.error === "BAD_PIN" ? "Name and PIN don't match. Please try again."
       : r.error === "LOCKED" ? "Too many wrong tries. Please wait 10 minutes." : r.message || "Could not check your PIN.", "err");
-    me = { name, pin, deviceId }; await db.set("me", me); await db.set("offset", r.offset); off = r.offset;
-    $("pin").value = ""; msg(m, ""); $("meName").textContent = name; show(true); render(); DCT.sync(db, render);
+    await db.set("offset", r.offset); off = r.offset;
+    pendingMe = { name, pin, deviceId }; $("pin").value = ""; msg(m, ""); showConsent();
   } catch (e) {
     msg(m, e.message === "NO_URL" ? "The app isn't connected yet. Please tell Boss Darwin (script link missing)." : "Couldn't reach the server. Please try again on Wi-Fi.", "err");
   } finally { $("saveSetup").disabled = false; }
 };
+$("agree").onchange = () => { $("consentYes").disabled = !$("agree").checked; };
+async function answerConsent(agreed) {
+  const m = $("consentMsg");
+  if (!pendingMe) return show(false);
+  if (!navigator.onLine) return msg(m, "Please connect to Wi-Fi or data to send your answer.", "warn");
+  $("consentYes").disabled = $("consentNo").disabled = true; msg(m, "Sending your answer…");
+  try {
+    const r = await post({ action: "consent", name: pendingMe.name, pin: pendingMe.pin, deviceId: pendingMe.deviceId,
+      agreed, version: CONSENT_VERSION, device: navigator.userAgent.slice(0, 160) });
+    if (!r.ok) return msg(m, r.error === "BAD_PIN" ? "Your PIN was changed. Please set up this phone again." : r.message || "Could not save your answer. Please try again.", "err");
+    if (!agreed) {
+      await db.del("me"); pendingMe = null; show(false);
+      return msg($("setupMsg"), "Your answer was saved. Please tell Boss Darwin or Lota, and they will give you another way to time in.", "warn");
+    }
+    me = Object.assign({}, pendingMe, { consent: CONSENT_VERSION }); pendingMe = null; await db.set("me", me);
+    $("meName").textContent = me.name; show(true); render(); DCT.sync(db, render);
+  } catch (e) {
+    msg(m, "Couldn't reach the server. Please try again on Wi-Fi.", "err");
+  } finally { $("consentYes").disabled = !$("agree").checked; $("consentNo").disabled = false; }
+}
+$("consentYes").onclick = () => answerConsent(true);
+$("consentNo").onclick = () => { if (confirm("Are you sure? You will not be able to use this app.")) answerConsent(false); };
 $("reset").onclick = async () => {
   const n = (await db.all()).filter((r) => r.status === "waiting").length;
   if (!confirm(n ? n + " record(s) are still waiting. They stay saved and will be sent under the original name. Continue?" : "Change the user on this phone?")) return;
