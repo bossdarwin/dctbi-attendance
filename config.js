@@ -9,7 +9,7 @@ window.DCTBI_CONFIG = {
 
   // Staff who can use the app. Add or remove names here.
   // The names must match the "Staff" tab of the Google Sheet exactly.
-  STAFF: ["Andi", "Nicole", "Emerson", "Christian", "Ferdie"],
+  STAFF: ["Andi", "Nicole", "Emerson", "Christian", "Ferdie", "Darwin"],
 
   COMPANY: "D. C. Tiburcio Builders Inc."
 };
