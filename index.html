@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#014aac">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="DCTBI Time">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png"><link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css">
+<title>DCTBI Attendance</title>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand"><span id="company"></span><b>DCTBI Attendance</b></div>
+    <div id="net" class="net" role="status"></div>
+  </header>
+
+  <section id="setup" class="card hidden">
+    <h2>Set up this phone</h2>
+    <div class="hello">Do this once, while connected to Wi-Fi or data.</div>
+    <label for="who">Your name</label><select id="who"></select>
+    <label for="pin">Your staff PIN</label>
+    <input id="pin" type="password" inputmode="numeric" autocomplete="off">
+    <div style="height:14px"></div>
+    <button class="primary" id="saveSetup">Save</button>
+    <div id="setupMsg" class="msg" role="status"></div>
+  </section>
+
+  <main id="main" class="hidden">
+    <div class="card">
+      <div class="hello">Hi, <b id="meName"></b></div>
+      <div class="clock" id="clock"></div>
+      <div class="date" id="date"></div>
+      <div class="row">
+        <button class="primary" id="btnIn">Time in</button>
+        <button class="second" id="btnOut">Time out</button>
+      </div>
+      <div id="mainMsg" class="msg" role="status"></div>
+    </div>
+    <div class="card">
+      <h2><span>My records</span><span id="pending" class="pill p-wait hidden"></span></h2>
+      <div id="list"></div>
+      <div style="height:10px"></div>
+      <button class="ghost" id="sendNow">Send waiting records now</button>
+      <div class="note">No signal or no load? That's OK. Your record is saved on this phone and is sent the next time you open this app with Wi-Fi or data.</div>
+    </div>
+    <button class="ghost" id="reset">Not you? Change user</button>
+  </main>
+</div>
+<script src="config.js"></script><script src="common.js"></script><script src="jsqr.js"></script>
+<script>
+(() => {
+"use strict";
+const { CFG, $, uid, fmtTime, fmtDate, msg, el, post, tokenTime } = DCT;
+const db = DCT.store("dctbi-attendance"); // same storage as last week's version, so nothing is lost
+let me = null, busy = false, off = 0; // off = how far this phone's clock is from Google's
+
+function showNet() {
+  const on = navigator.onLine;
+  $("net").textContent = on ? "Online" : "No signal: saving on phone";
+  $("net").className = "net " + (on ? "on" : "off");
+}
+function show(main) { $("setup").classList.toggle("hidden", main); $("main").classList.toggle("hidden", !main); }
+
+async function boot() {
+  $("company").textContent = CFG.COMPANY || "";
+  (CFG.STAFF || []).forEach((n) => $("who").append(el("option", "", n)));
+  off = (await db.get("offset")) || 0; showNet(); tick();
+  if (!(await db.get("deviceId"))) await db.set("deviceId", uid());
+  me = await db.get("me");
+  show(!!me);
+  if (me) { $("meName").textContent = me.name; await render(); await checkClock(); refresh(); }
+}
+// Compare this phone's clock with Google's whenever there is a connection.
+async function refresh() {
+  if (!navigator.onLine) return;
+  try { const r = await post({ action: "time" }); if (typeof r.offset === "number") { off = r.offset; await db.set("offset", off); tick(); } } catch (e) {}
+  DCT.sync(db, render);
+}
+// If the clock ever runs backwards, someone moved it.
+async function checkClock() {
+  const now = Date.now(), seen = (await db.get("maxSeen")) || 0, back = seen - now > 180000;
+  if (!back) await db.set("maxSeen", now);
+  return back;
+}
+
+$("saveSetup").onclick = async () => {
+  const name = $("who").value, pin = $("pin").value.trim(), m = $("setupMsg");
+  if (!pin) return msg(m, "Please enter your PIN.", "err");
+  if (!navigator.onLine) return msg(m, "Please connect to Wi-Fi or data for this first step.", "warn");
+  $("saveSetup").disabled = true; msg(m, "Checking your PIN…");
+  try {
+    const deviceId = await db.get("deviceId");
+    const r = await post({ action: "check", name, pin, deviceId, device: navigator.userAgent.slice(0, 160) });
+    if (!r.ok) return msg(m, r.error === "BAD_PIN" ? "Name and PIN don't match. Please try again."
+      : r.error === "LOCKED" ? "Too many wrong tries. Please wait 10 minutes." : r.message || "Could not check your PIN.", "err");
+    me = { name, pin, deviceId }; await db.set("me", me); await db.set("offset", r.offset); off = r.offset;
+    $("pin").value = ""; msg(m, ""); $("meName").textContent = name; show(true); render(); DCT.sync(db, render);
+  } catch (e) {
+    msg(m, e.message === "NO_URL" ? "The app isn't connected yet. Please tell Boss Darwin (script link missing)." : "Couldn't reach the server. Please try again on Wi-Fi.", "err");
+  } finally { $("saveSetup").disabled = false; }
+};
+$("reset").onclick = async () => {
+  const n = (await db.all()).filter((r) => r.status === "waiting").length;
+  if (!confirm(n ? n + " record(s) are still waiting. They stay saved and will be sent under the original name. Continue?" : "Change the user on this phone?")) return;
+  await db.del("me"); me = null; show(false);
+};
+
+function tick() { const n = Date.now() - off; $("clock").textContent = fmtTime(n); $("date").textContent = fmtDate(n); }
+setInterval(tick, 1000);
+setInterval(() => { if (me) checkClock(); }, 30000);
+
+function getLocation() { // GPS needs no load; it may just take longer
+  return new Promise((res) => {
+    if (!navigator.geolocation) return res(null);
+    navigator.geolocation.getCurrentPosition(
+      (p) => res({ lat: p.coords.latitude, lng: p.coords.longitude, acc: Math.round(p.coords.accuracy) }),
+      () => res(null), { enableHighAccuracy: true, timeout: 30000, maximumAge: 60000 });
+  });
+}
+
+// Reads the QR screen. Gives { token }, { skip:true } or null (cancelled).
+function scan(offset) {
+  return new Promise((resolve) => {
+    const cam = DCT.buildCam(["Scan the QR screen", "Point your phone at the QR code"], true, [["Cancel", "ghost"], ["No QR here", "ghost"]]);
+    const c = document.createElement("canvas"), g = c.getContext("2d", { willReadFrequently: true });
+    let over = false;
+    const end = (x) => { over = true; cam.close(); resolve(x); };
+    cam.bs[0].onclick = () => end(null);
+    cam.bs[1].onclick = () => end({ skip: true });
+    const look = () => {
+      if (over) return;
+      const v = cam.v;
+      if (v.videoWidth) {
+        const k = Math.min(1, 640 / Math.max(v.videoWidth, v.videoHeight));
+        c.width = v.videoWidth * k; c.height = v.videoHeight * k; g.drawImage(v, 0, 0, c.width, c.height);
+        const hit = window.jsQR(g.getImageData(0, 0, c.width, c.height).data, c.width, c.height, { inversionAttempts: "dontInvert" });
+        if (hit && hit.data) {
+          const t = tokenTime(hit.data);
+          const age = t === null ? 0 : Date.now() - (offset || 0) - t;
+          if (t === null) cam.t.firstChild.textContent = "That's not a DCTBI QR code";
+          else if (navigator.onLine && typeof offset === "number" && age > 90000) cam.t.firstChild.textContent = "That QR code has expired";
+          else { if (navigator.vibrate) navigator.vibrate(80); return end({ token: hit.data }); }
+        }
+      }
+      setTimeout(look, 120);
+    };
+    cam.start({ ideal: "environment" }, 1280).then(look, () => end({ skip: true, noCam: true }));
+  });
+}
+
+async function punch(type) {
+  if (busy) return; busy = true;
+  const m = $("mainMsg"), word = type === "IN" ? "Time in" : "Time out";
+  $("btnIn").disabled = $("btnOut").disabled = true; msg(m, "");
+  try {
+    const clockBack = await checkClock(), offset = await db.get("offset"), locP = getLocation();
+    const s = await scan(offset);
+    if (!s) return msg(m, "Cancelled. Nothing was saved.", "warn");
+    const at = Date.now(); // the time counts from the scan, so a slow selfie never makes anyone late
+    const pose = DCT.pose(), photo = await DCT.selfie(pose);
+    if (photo === "NO_CAMERA") return msg(m, "The camera is blocked. Please allow the camera for this app, then try again.", "err");
+    if (!photo) return msg(m, "Cancelled. Nothing was saved.", "warn");
+    msg(m, "Getting your location… (up to 30 seconds with no signal)");
+    const loc = await locP, shown = s.token ? tokenTime(s.token) : at - (offset || 0);
+    await db.put({ id: uid(), name: me.name, pin: me.pin, deviceId: me.deviceId, type, phoneTime: at, shown, token: s.token || null,
+      pose, photo, loc, clockBack, offsetAtRecord: typeof offset === "number" ? offset : null, madeOffline: !navigator.onLine, status: "waiting", tries: 0 });
+    msg(m, word + " saved at " + fmtTime(shown) + "." + (navigator.onLine ? "" : " It will be sent when you have Wi-Fi or data."), "ok");
+    await render(); DCT.sync(db, render);
+  } catch (e) { msg(m, "Something went wrong and this was not saved. Please try again.", "err"); }
+  finally { busy = false; $("btnIn").disabled = $("btnOut").disabled = false; }
+}
+$("btnIn").onclick = () => punch("IN");
+$("btnOut").onclick = () => punch("OUT");
+
+$("sendNow").onclick = async () => {
+  const m = $("mainMsg");
+  if (!navigator.onLine) return msg(m, "No connection right now. Your records are safe on this phone.", "warn");
+  msg(m, "Sending…"); await DCT.sync(db, render);
+  const n = (await db.all()).filter((r) => r.status === "waiting").length;
+  n ? msg(m, n + " still waiting. The app will keep trying.", "warn") : msg(m, "All records are sent.", "ok");
+};
+window.addEventListener("online", () => { showNet(); refresh(); });
+window.addEventListener("offline", showNet);
+document.addEventListener("visibilitychange", () => { if (!document.hidden && me) refresh(); });
+setInterval(() => { if (me) DCT.sync(db, render); }, 60000);
+
+async function render() {
+  const cutoff = Date.now() - 30 * 864e5, recs = [];
+  for (const r of await db.all()) (r.status === "sent" && r.phoneTime < cutoff) ? await db.drop(r.id) : recs.push(r);
+  recs.sort((a, b) => b.phoneTime - a.phoneTime);
+  const n = recs.filter((r) => r.status === "waiting").length;
+  $("pending").textContent = n + " waiting to send"; $("pending").classList.toggle("hidden", !n);
+  const L = $("list"); L.textContent = "";
+  if (!recs.length) L.append(el("div", "empty", "No records yet."));
+  recs.slice(0, 20).forEach((r) => {
+    const d = el("div", "rec"), i = el("img"), t = el("div", "t"); i.alt = ""; i.src = r.photo || "icon-192.png";
+    t.append(el("b", "", r.type === "IN" ? "Time in" : "Time out"), " " + fmtTime(r.shown || r.phoneTime),
+      el("small", "", [fmtDate(r.shown || r.phoneTime), r.place || (r.token ? "QR scanned" : "No QR"), r.status === "rejected" ? r.flag : ""].filter(Boolean).join(", ")));
+    d.append(i, t, r.status === "sent" ? el("span", "pill p-sent", "Sent ✓") : r.status === "rejected" ? el("span", "pill p-bad", "Not accepted") : el("span", "pill p-wait", "Waiting"));
+    L.append(d);
+  });
+}
+boot();
+})();
+</script>
+</body>
+</html>

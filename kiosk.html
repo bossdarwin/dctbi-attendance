@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#014aac">
+<link rel="icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css">
+<title>DCTBI QR Screen</title>
+<style>
+  body.on{background:var(--deep);color:#fff;padding:0;height:100vh;height:100dvh;overflow:hidden}
+  #kiosk{height:100%;display:grid;grid-template-columns:auto minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);gap:2.4vmin 4vmin;padding:3.4vmin 4vmin}
+  .top{grid-column:1/-1;display:flex;justify-content:space-between;align-items:flex-end;gap:16px}
+  .top .c{font-size:clamp(13px,2.2vmin,20px);color:#c9dbf7} .top b{display:block;font-size:clamp(22px,4.6vmin,44px);color:#fff;line-height:1.15}
+  #kClock{font-size:clamp(28px,7vmin,72px);font-weight:700;font-variant-numeric:tabular-nums;line-height:1;white-space:nowrap}
+  .qrBox{background:#fff;color:var(--text);border-radius:18px;padding:2.6vmin;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1.6vmin;align-self:center}
+  #qr{width:min(62vh,46vw);height:min(62vh,46vw);display:block;image-rendering:pixelated}
+  .say{font-size:clamp(17px,3vmin,30px);font-weight:700}
+  .bar2{height:8px;width:100%;background:#dfe7f3;border-radius:9px;overflow:hidden} .bar2 i{display:block;height:100%;background:var(--blue)}
+  .side{display:flex;flex-direction:column;gap:2vmin;min-height:0;align-self:stretch;justify-content:center}
+  .side h2{font-size:clamp(16px,2.6vmin,26px);margin:0}
+  #recent{overflow:hidden;min-height:0}
+  .p{display:flex;justify-content:space-between;gap:10px;font-size:clamp(16px,2.8vmin,28px);padding:1.3vmin 0;border-bottom:1px solid #2b5fa8} .p span{color:#c9dbf7;white-space:nowrap}
+  .side .empty{color:#c9dbf7;font-size:clamp(15px,2.4vmin,22px)}
+  .side button{background:#fff;color:var(--deep);font-size:clamp(16px,2.6vmin,24px)}
+  #state{font-size:14px;color:#c9dbf7;min-height:18px} #state.warn{color:#ffd68a}
+  @media (orientation:portrait){#kiosk{grid-template-columns:1fr;grid-template-rows:auto auto minmax(0,1fr)} #qr{width:min(76vw,50vh);height:min(76vw,50vh)} .qrBox{justify-self:center} .side{justify-content:flex-start}}
+  dialog{border:0;border-radius:16px;padding:20px;width:min(440px,94vw);color:var(--text)} dialog::backdrop{background:rgba(0,10,30,.7)}
+</style>
+</head>
+<body>
+<section id="act" class="wrap hidden">
+  <header><div class="brand"><span id="company"></span><b>DCTBI QR screen</b></div></header>
+  <div class="card">
+    <h2>Set up this screen</h2>
+    <div class="hello">Do this once, with internet. The setup code is in the <b>Kiosks</b> tab of the DCTBI Attendance sheet.</div>
+    <label for="code">Setup code</label><input id="code" autocomplete="off" autocapitalize="characters" maxlength="12">
+    <div style="height:14px"></div><button class="primary" id="go">Start this screen</button>
+    <div id="actMsg" class="msg" role="status"></div>
+  </div>
+</section>
+
+<main id="kiosk" class="hidden">
+  <div class="top"><div><span class="c" id="kCompany"></span><b id="kPlace"></b></div><div id="kClock"></div></div>
+  <div class="qrBox"><div class="say">Scan to time in or out</div><canvas id="qr" aria-label="QR code for attendance"></canvas><div class="bar2"><i id="left"></i></div></div>
+  <div class="side">
+    <h2>Today</h2><div id="recent"></div>
+    <button id="noPhone">No phone? Use your PIN</button>
+    <div id="state" role="status"></div>
+  </div>
+</main>
+
+<dialog id="dlg">
+  <h2>Time in or out with your PIN</h2>
+  <label for="who">Your name</label><select id="who"></select>
+  <label for="pin">Your staff PIN</label><input id="pin" type="password" inputmode="numeric" autocomplete="off">
+  <div style="height:16px"></div>
+  <div class="row"><button class="primary" id="kin">Time in</button><button class="second" id="kout">Time out</button></div>
+  <div style="height:10px"></div><button class="ghost" id="dClose">Close</button>
+  <div id="dMsg" class="msg" role="status"></div>
+</dialog>
+
+<script src="config.js"></script><script src="common.js"></script><script src="qrcode.js"></script>
+<script>
+(() => {
+"use strict";
+const { CFG, SLOT, $, uid, fmtTime, msg, el, post } = DCT;
+const db = DCT.store("dctbi-kiosk");
+let K = null, offset = 0, slot = -1, checked = 0, local = [];
+const now = () => Date.now() - offset; // this screen's clock, corrected to Google's
+
+async function boot() {
+  $("company").textContent = $("kCompany").textContent = CFG.COMPANY || "";
+  (CFG.STAFF || []).forEach((n) => $("who").append(el("option", "", n)));
+  K = await db.get("kiosk"); offset = (await db.get("offset")) || 0; checked = (await db.get("checked")) || 0;
+  K ? start() : $("act").classList.remove("hidden");
+}
+$("go").onclick = async () => {
+  const m = $("actMsg"); $("go").disabled = true; msg(m, "Checking…");
+  try {
+    const r = await post({ action: "kioskActivate", code: $("code").value });
+    if (!r.ok) return msg(m, r.message || "Could not start this screen.", "err");
+    K = { id: r.id, place: r.place, secret: r.secret }; await db.set("kiosk", K); await clock(r); start();
+  } catch (e) { msg(m, e.message === "NO_URL" ? "The script link is missing in config.js." : "Couldn't reach the server. Please check the internet.", "err"); }
+  finally { $("go").disabled = false; }
+};
+async function clock(r) {
+  if (typeof r.offset !== "number") return;
+  offset = r.offset; checked = Date.now(); await db.set("offset", offset); await db.set("checked", checked);
+}
+
+function start() {
+  $("act").classList.add("hidden"); $("kiosk").classList.remove("hidden"); document.body.classList.add("on");
+  $("kPlace").textContent = K.place;
+  setInterval(tick, 250); tick(); board(); setInterval(board, 60000); awake();
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) awake(); });
+  window.addEventListener("online", board); window.addEventListener("offline", state);
+}
+async function awake() { try { await navigator.wakeLock.request("screen"); } catch (e) {} }
+
+async function tick() {
+  const n = now(), s = Math.floor(n / SLOT);
+  $("kClock").textContent = fmtTime(n, true);
+  $("left").style.width = 100 - (n % SLOT) / SLOT * 100 + "%";
+  if (s === slot) return;
+  slot = s; draw(await DCT.token("DCT1", K, n));
+}
+function draw(text) {
+  const q = qrcode(0, "M"); q.addData(text); q.make();
+  const c = q.getModuleCount(), px = 12, pad = 2, cv = $("qr"), g = cv.getContext("2d");
+  cv.width = cv.height = (c + pad * 2) * px; g.fillStyle = "#fff"; g.fillRect(0, 0, cv.width, cv.height); g.fillStyle = "#000";
+  for (let y = 0; y < c; y++) for (let x = 0; x < c; x++) if (q.isDark(y, x)) g.fillRect((x + pad) * px, (y + pad) * px, px, px);
+}
+
+async function board() {
+  await DCT.sync(db); state();
+  if (!navigator.onLine) return list();
+  try {
+    const r = await post({ action: "kioskBoard", token: await DCT.token("PIN1", K, now()) });
+    await clock(r);
+    if (r.ok) local = r.list;
+  } catch (e) {}
+  list(); state();
+}
+async function list() {
+  const L = $("recent"); L.textContent = "";
+  const day = (t) => new Date(t + 288e5).toISOString().slice(0, 10), today = day(now());
+  const mine = (await db.all()).filter((r) => r.status === "waiting").map((r) => ({ name: r.name, type: r.type, time: r.phoneTime - offset }));
+  const all = mine.concat(local).filter((r) => day(r.time) === today).sort((a, b) => b.time - a.time).slice(0, 6);
+  if (!all.length) L.append(el("div", "empty", "No one has timed in here yet."));
+  all.forEach((r) => { const p = el("div", "p"); p.append(el("b", "", r.name), el("span", "", (r.type === "IN" ? "In " : "Out ") + fmtTime(r.time))); L.append(p); });
+}
+async function state() {
+  const n = (await db.all()).filter((r) => r.status === "waiting").length, days = Math.floor((Date.now() - checked) / 864e5), s = $("state");
+  s.textContent = (navigator.onLine ? "Online" : "No internet. The QR code still works.") + (n ? " " + n + " waiting to send." : "") +
+    (days >= 7 ? " Please connect to internet soon to check the clock." : "");
+  s.className = navigator.onLine && days < 7 ? "" : "warn";
+}
+
+$("noPhone").onclick = () => { msg($("dMsg"), ""); $("pin").value = ""; $("dlg").showModal(); };
+$("dClose").onclick = () => $("dlg").close();
+async function pinPunch(type) {
+  const m = $("dMsg"), name = $("who").value, pin = $("pin").value.trim();
+  if (!pin) return msg(m, "Please enter your PIN.", "err");
+  $("kin").disabled = $("kout").disabled = true;
+  try {
+    const at = Date.now(), token = await DCT.token("PIN1", K, now()), pose = DCT.pose();
+    $("dlg").close(); const photo = await DCT.selfie(pose); $("dlg").showModal();
+    if (photo === "NO_CAMERA") return msg(m, "The camera on this screen is blocked. Please allow it, then try again.", "err");
+    if (!photo) return msg(m, "Cancelled. Nothing was saved.", "warn");
+    const rec = { id: uid(), name, pin, deviceId: "SCREEN " + K.id, type, phoneTime: at, token, pose, photo, loc: null,
+      offsetAtRecord: offset, madeOffline: !navigator.onLine, status: "waiting", tries: 0 };
+    await db.put(rec); $("pin").value = ""; msg(m, "Saving…");
+    await DCT.sync(db);
+    const r = (await db.all()).filter((x) => x.id === rec.id)[0];
+    if (r.status === "rejected") { await db.drop(r.id); return msg(m, "Name and PIN don't match. Nothing was recorded.", "err"); }
+    if (r.status === "sent") { local.unshift({ name, type, time: at - offset }); await db.drop(r.id); }
+    msg(m, name + ": " + (type === "IN" ? "time in" : "time out") + " saved at " + fmtTime(at - offset) + ".", "ok");
+    list(); state(); setTimeout(() => $("dlg").close(), 2500);
+  } catch (e) { msg(m, "Something went wrong. Please try again.", "err"); }
+  finally { $("kin").disabled = $("kout").disabled = false; }
+}
+$("kin").onclick = () => pinPunch("IN");
+$("kout").onclick = () => pinPunch("OUT");
+boot();
+})();
+</script>
+</body>
+</html>

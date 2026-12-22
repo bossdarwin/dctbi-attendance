@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#014aac"><meta name="robots" content="noindex">
+<link rel="icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css">
+<title>DCTBI Boss Page</title>
+<style>
+  .wrap{max-width:980px} #login{max-width:480px;margin:0 auto}
+  .who{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:10px}
+  .who div{border:1px solid var(--line);border-radius:10px;padding:12px} .who b{display:block;font-size:17px;margin-bottom:6px} .who small{display:block;color:var(--muted);font-size:14px;margin-top:6px}
+  .rv{border-top:1px solid var(--line);padding:12px 0} .rv:first-child{border-top:0} .rv p{margin:4px 0 10px;color:var(--amber);font-size:15px;line-height:1.4}
+  .rv .row{flex-wrap:wrap;align-items:center} .rv button{width:auto;padding:8px 18px;min-height:44px;font-size:15px} a{color:var(--blue)}
+  .pick{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end} .pick>div{flex:1 1 140px} .pick button{flex:1 1 110px;width:auto} .pick label{margin-top:0}
+  .scroll{overflow-x:auto} table{border-collapse:collapse;width:100%;font-size:14px;margin:6px 0 4px;font-variant-numeric:tabular-nums}
+  th,td{padding:7px 8px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap} th:first-child,td:first-child,th:last-child,td:last-child{text-align:left} td:last-child{white-space:normal;min-width:130px}
+  th{color:var(--muted);font-size:13px} tfoot td{font-weight:700;border-top:2px solid var(--text)} .bad{color:var(--red);font-weight:600} .off td{color:var(--muted)}
+  .sign{display:none}
+  @media print{body{background:#fff;padding:0} header,.noprint{display:none!important} .card{border:0;padding:0;margin:0} .person{break-after:page} .sign{display:flex;justify-content:space-between;gap:40px;margin-top:60px;font-size:13px} .sign span{border-top:1px solid #000;padding-top:4px;flex:1;text-align:center} .scroll{overflow:visible}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header><div class="brand"><span id="company"></span><b>DCTBI Boss page</b></div><button class="ghost hidden" id="reload" style="width:auto">Refresh</button></header>
+  <section id="login" class="card hidden">
+    <h2>Open the Boss page</h2>
+    <label for="key">Boss key</label><input id="key" type="password" autocomplete="off">
+    <div style="height:14px"></div><button class="primary" id="open">Open</button>
+    <div id="lMsg" class="msg" role="status"></div>
+  </section>
+  <main id="main" class="hidden">
+    <div class="card noprint"><h2><span>Today</span><span class="note" id="asof" style="margin:0"></span></h2><div class="who" id="now"></div></div>
+    <div class="card noprint"><h2><span>Needs your review</span><span class="pill p-wait" id="rvN"></span></h2><div id="review"></div></div>
+    <div class="card">
+      <h2 class="noprint">DTR</h2>
+      <div class="pick noprint">
+        <div><label for="from">From</label><input type="date" id="from"></div><div><label for="to">To</label><input type="date" id="to"></div>
+        <button class="primary" id="load">Show</button><button class="second" id="csv">Excel (CSV)</button><button class="second" id="print">Print</button>
+      </div>
+      <div id="bMsg" class="msg noprint" role="status"></div>
+      <div id="dtr"></div>
+      <div class="note noprint" id="rules"></div>
+    </div>
+    <button class="ghost noprint" id="out">Log out on this device</button>
+  </main>
+</div>
+<script src="config.js"></script><script src="common.js"></script>
+<script>
+(() => {
+"use strict";
+const { CFG, $, fmtTime, fmtDate, msg, el, post } = DCT;
+let key = "", D = null;
+const save = (k) => { try { k ? localStorage.setItem("dctbi-boss", k) : localStorage.removeItem("dctbi-boss"); } catch (e) {} };
+const hm = (m) => !m ? "" : Math.floor(m / 60) + ":" + String(m % 60).padStart(2, "0");
+const T = (t) => t ? fmtTime(t) : "";
+const clk = (m) => ((Math.floor(m / 60) + 11) % 12 + 1) + ":" + String(m % 60).padStart(2, "0") + (m < 720 ? " AM" : " PM");
+const nice = (d) => new Date(d + "T00:00:00Z").toLocaleDateString("en-US", { timeZone: "UTC", month: "short", day: "numeric" });
+
+$("company").textContent = CFG.COMPANY || "";
+const t = new Date(Date.now() + 288e5).toISOString().slice(0, 10), first = Number(t.slice(8)) <= 15;
+$("from").value = t.slice(0, 8) + (first ? "01" : "16");
+$("to").value = first ? t.slice(0, 8) + "15" : new Date(Date.UTC(+t.slice(0, 4), +t.slice(5, 7), 0)).toISOString().slice(0, 10);
+try { key = localStorage.getItem("dctbi-boss") || ""; } catch (e) {}
+key ? load() : $("login").classList.remove("hidden");
+
+$("open").onclick = () => { key = $("key").value.trim(); if (key) load(); else msg($("lMsg"), "Please enter your Boss key.", "err"); };
+$("load").onclick = $("reload").onclick = () => load();
+$("print").onclick = () => window.print();
+$("out").onclick = () => { save(""); location.reload(); };
+
+async function load() {
+  const m = D ? $("bMsg") : $("lMsg"); msg(m, "Loading…");
+  try {
+    const r = await post({ action: "boss", key, from: $("from").value, to: $("to").value });
+    if (!r.ok) { if (r.error === "BAD_KEY") { save(""); $("main").classList.add("hidden"); $("login").classList.remove("hidden"); return msg($("lMsg"), "That Boss key is not right.", "err"); }
+      return msg(m, r.message || "Could not load.", "err"); }
+    D = r; save(key); msg(m, ""); $("login").classList.add("hidden"); $("main").classList.remove("hidden"); $("reload").classList.remove("hidden"); draw();
+  } catch (e) { if (!D) $("login").classList.remove("hidden"); msg(m, e.message === "NO_URL" ? "The script link is missing in config.js." : "Couldn't reach the server. Please check your internet.", "err"); }
+}
+
+function draw() {
+  $("asof").textContent = fmtDate(D.serverTime) + ", as of " + fmtTime(D.serverTime);
+  $("now").textContent = "";
+  D.now.forEach((p) => {
+    const d = el("div"); d.append(el("b", "", p.name));
+    d.append(p.status === "in" ? el("span", "pill p-sent", "In") : p.status === "out" ? el("span", "pill p-none", "Out") : el("span", "pill p-none", "Not yet in"));
+    if (p.late) d.append(" ", el("span", "pill p-bad", "Late " + hm(p.late)));
+    if (p.time) d.append(el("small", "", fmtTime(p.time) + (p.place ? ", " + p.place : "")));
+    $("now").append(d);
+  });
+  const R = $("review"); R.textContent = ""; $("rvN").textContent = D.review.length; $("rvN").classList.toggle("hidden", !D.review.length);
+  if (!D.review.length) R.append(el("div", "empty", "Nothing to review."));
+  D.review.forEach((r) => {
+    const d = el("div", "rv"), row = el("div", "row"), ok = el("button", "primary", "Accept"), no = el("button", "second", "Do not count");
+    d.append(el("b", "", r.name + ", " + (r.type === "IN" ? "time in" : "time out") + " " + fmtTime(r.time) + ", " + fmtDate(r.time)), el("p", "", r.flags));
+    row.append(ok, no);
+    [["Selfie (asked: " + r.pose + ")", r.selfie], ["Map", r.map]].forEach(([n, u]) => { if (/^https:\/\//.test(u)) { const a = el("a", "", n); a.href = u; a.target = "_blank"; a.rel = "noopener"; row.append(a); } });
+    const act = (approve) => async () => { ok.disabled = no.disabled = true;
+      try { const x = await post({ action: "review", key, id: r.id, approve }); if (!x.ok) throw 0; load(); }
+      catch (e) { ok.disabled = no.disabled = false; msg($("bMsg"), "Couldn't save that. Please try again.", "err"); } };
+    ok.onclick = act(true); no.onclick = act(false); d.append(row); R.append(d);
+  });
+  const S = D.settings, B = $("dtr"); B.textContent = "";
+  $("rules").textContent = "Official hours (Office Staff Profile sheet): " + (D.schedules || []).map((x) => x.name + " " + clk(x.start) + " to " + clk(x.end) + (x.halfSat ? ", Sat half day" : "") + (x.found ? "" : " (NOT FOUND, using Settings tab)")).join("; ") +
+    ". " + S.lunch + "-minute lunch, " + (S.grace ? S.grace + "-minute grace" : "no grace, late counts per minute") + ", work days " + S.days.join(", ") +
+    ". Flagged records count only after you accept them. After-shift minutes are not approved overtime. Holidays and leave are not applied.";
+  D.dtr.forEach((p) => {
+    const w = el("div", "person"), sc = el("div", "scroll"), tb = el("table"), hd = tb.createTHead().insertRow(), bd = tb.createTBody(), ft = tb.createTFoot().insertRow();
+    w.append(el("h2", "", p.name + ", " + nice(D.from) + " to " + nice(D.to)));
+    ["Day", "In", "Out", "Hours", "Late", "Undertime", "After shift", "Note"].forEach((h) => hd.append(el("th", "", h)));
+    p.rows.forEach((r) => { const tr = bd.insertRow(); if (!r.first && !r.last) tr.className = "off";
+      [r.wd + " " + nice(r.day), T(r.first), T(r.last), hm(r.worked), hm(r.late), hm(r.under), hm(r.after), [r.note, r.places].filter(Boolean).join(". ")]
+        .forEach((x, i) => { const c = tr.insertCell(); c.textContent = x; if ((i === 4 || i === 5) && x) c.className = "bad"; }); });
+    const q = p.total; [q.days + (q.days === 1 ? " day" : " days"), "", "", hm(q.worked), hm(q.late), hm(q.under), hm(q.after), ""].forEach((x) => ft.insertCell().textContent = x);
+    sc.append(tb); const s = el("div", "sign"); s.append(el("span", "", p.name), el("span", "", "Approved by"));
+    w.append(sc, s); B.append(w);
+  });
+}
+$("csv").onclick = () => {
+  if (!D) return;
+  const q = (x) => '"' + String(x).replace(/"/g, '""') + '"', rows = [["Staff", "Date", "Day", "In", "Out", "Hours", "Late (mins)", "Undertime (mins)", "After shift (mins)", "Place", "Note"]];
+  D.dtr.forEach((p) => p.rows.forEach((r) => rows.push([p.name, r.day, r.wd, T(r.first), T(r.last), (r.worked / 60).toFixed(2), r.late, r.under, r.after, r.places, r.note])));
+  const a = el("a"); a.href = URL.createObjectURL(new Blob(["\ufeff" + rows.map((r) => r.map(q).join(",")).join("\r\n")], { type: "text/csv" }));
+  a.download = "DCTBI DTR " + D.from + " to " + D.to + ".csv"; a.click();
+};
+})();
+</script>
+</body>
+</html>
